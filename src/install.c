@@ -104,6 +104,17 @@ bool cosmic_read_state(const char *id, struct cosmic_state *state) {
 				json_object_get_string(json_object_array_get_idx(value, i)));
 		}
 	}
+	if (json_object_object_get_ex(json, "permissions", &value) &&
+			json_object_is_type(value, json_type_array)) {
+		for (size_t i = 0; i < json_object_array_length(value) &&
+				state->permission_count < APF_MAX_PERMISSIONS; i++) {
+			const char *permission = json_object_get_string(json_object_array_get_idx(value, i));
+			if (permission && strlen(permission) <= APF_PERMISSION_MAX) {
+				snprintf(state->permissions[state->permission_count++], APF_PERMISSION_MAX + 1,
+					"%s", permission);
+			}
+		}
+	}
 	json_object_put(json);
 	return state->uid >= FIRST_UID;
 }
@@ -120,6 +131,11 @@ static bool write_state(const struct apf_package *package, const struct cosmic_s
 		json_object_array_add(signers, json_object_new_string(state->signers[i]));
 	}
 	json_object_object_add(json, "signers", signers);
+	struct json_object *permissions = json_object_new_array();
+	for (int i = 0; i < state->permission_count; i++) {
+		json_object_array_add(permissions, json_object_new_string(state->permissions[i]));
+	}
+	json_object_object_add(json, "permissions", permissions);
 	char path[PATH_MAX], temporary[PATH_MAX];
 	path_in(path, "state/apps/%s.json", package->manifest.id);
 	snprintf(temporary, sizeof(temporary), "%s.tmp", path);
@@ -232,6 +248,17 @@ static bool install_locked(const char *file) {
 	state.uid = update ? old.uid : assign_uid(manifest->id);
 	state.build = manifest->build;
 	state.platform = platform_signed(&package);
+	for (int i = 0; i < manifest->permission_count; i++) {
+		if (strncmp(manifest->permissions[i], "system.", 7) == 0 && !state.platform) {
+			cosmic_say("%s requests %s without a platform signature\n",
+				manifest->id, manifest->permissions[i]);
+			apf_package_free(&package);
+			remove_tree(staging);
+			return false;
+		}
+		snprintf(state.permissions[state.permission_count++], APF_PERMISSION_MAX + 1,
+			"%s", manifest->permissions[i]);
+	}
 	/* Keep the original signers, so the first key stays valid for updates. */
 	for (int i = 0; update && i < old.signer_count; i++) {
 		memcpy(state.signers[state.signer_count++], old.signers[i], APF_KEY_ID_SIZE);

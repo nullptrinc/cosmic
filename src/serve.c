@@ -32,6 +32,7 @@
 #include "apf.h"
 
 #define REGISTRY "/blinks/apps/"
+#define CONTROL REGISTRY "control"
 #define MESSAGE_MAX 16384
 #define VALUE_MAX 207 /* the broker's limit, without the terminator */
 #define RETRY_MSEC 2000
@@ -46,6 +47,9 @@ static int broker = -1;
 static struct published *published;
 static int published_count;
 static volatile sig_atomic_t running = 1;
+static char deferred[MESSAGE_MAX + 1];
+
+static void handle_event(char *text);
 
 static int broker_connect(void) {
 	const char *path = getenv("CONSTELLATION_SOCKET");
@@ -90,7 +94,51 @@ static const char *request(const char *text, size_t length) {
 		if (reply[0] == '=') {
 			return reply;
 		}
+		/* A control call can race a registry publish. Defer it until the
+		 * outstanding command has received its unambiguous '=' reply. */
+		if (!deferred[0] && strncmp(reply, "!call ", 6) == 0) {
+			snprintf(deferred, sizeof(deferred), "%s", reply);
+		}
 	}
+}
+
+static const char *attribute(const char *body, const char *name, char *out, size_t size) {
+	size_t key = strlen(name);
+	for (const char *line = body; line && *line;) {
+		const char *end = strchr(line, '\n');
+		size_t length = end ? (size_t)(end - line) : strlen(line);
+		if (length > key + 2 && strncmp(line, name, key) == 0 && line[key] == ':') {
+			const char *value = strchr(line + key + 1, ':');
+			if (value) snprintf(out, size, "%.*s", (int)(line + length - value - 1), value + 1);
+			return out;
+		}
+		line = end ? end + 1 : NULL;
+	}
+	return NULL;
+}
+
+static void handle_event(char *text) {
+	if (strncmp(text, "!call ", 6) != 0) return;
+	char route[32], path[128], app[129]; long pid; unsigned uid; int offset = 0;
+	if (sscanf(text, "!call %31s %127s %ld %u %128s\n%n", route, path, &pid, &uid, app, &offset) != 5 ||
+			offset <= 0 || strcmp(path, CONTROL) != 0) return;
+	char message[64] = "", id[APF_ID_MAX + 1] = "";
+	attribute(text + offset, "msg", message, sizeof(message));
+	attribute(text + offset, "dat", id, sizeof(id));
+	bool valid = (strcmp(message, "remove") == 0 || strcmp(message, "uninstall") == 0) && apf_valid_id(id);
+	bool ok = valid && cosmic_remove(id);
+	char command[512];
+	int length = ok ? snprintf(command, sizeof(command),
+		"reply %s\nres::remove\ndat::%s\n", route, id) :
+		snprintf(command, sizeof(command), "reply %s\nerr:n:%d\nerrstr::%s\n", route,
+			valid ? EIO : EINVAL, valid ? "cannot remove application" : "invalid app operation");
+	request(command, (size_t)length);
+}
+
+static void handle_deferred(void) {
+	if (!deferred[0]) return;
+	char event[MESSAGE_MAX + 1]; snprintf(event, sizeof(event), "%s", deferred); deferred[0] = 0;
+	handle_event(event);
 }
 
 /* Appends "name:type:value\n", the value cut to the broker's limit on a
@@ -305,7 +353,14 @@ int cosmic_serve(void) {
 	}
 	while (running) {
 		if (broker < 0 && (broker = broker_connect()) >= 0) {
+			const char *served = request("serve " CONTROL "\n", strlen("serve " CONTROL "\n"));
+			if (!served || strncmp(served, "=ok", 3) != 0) {
+				cosmic_say("cannot register %s\n", CONTROL);
+				broker_lost();
+				continue;
+			}
 			publish_all(state_dir);
+			handle_deferred();
 		}
 		struct pollfd fds[2] = {
 			{ .fd = notify, .events = POLLIN },
@@ -315,10 +370,13 @@ int cosmic_serve(void) {
 			continue;
 		}
 		if (fds[1].revents) {
-			char ignored[MESSAGE_MAX];
-			ssize_t received = recv(broker, ignored, sizeof(ignored), MSG_DONTWAIT);
+			char event[MESSAGE_MAX + 1];
+			ssize_t received = recv(broker, event, MESSAGE_MAX, MSG_DONTWAIT);
 			if (received == 0 || (received < 0 && errno != EAGAIN && errno != EINTR)) {
 				broker_lost(); /* constellationd restarted; publish again */
+			} else if (received > 0) {
+				event[received] = 0;
+				handle_event(event);
 			}
 		}
 		if (fds[0].revents & POLLIN) {
@@ -338,6 +396,7 @@ int cosmic_serve(void) {
 					p += sizeof(*event) + event->len;
 				}
 			}
+			handle_deferred();
 		}
 	}
 	close(notify);

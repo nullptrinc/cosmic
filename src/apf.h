@@ -17,6 +17,8 @@
 #define APF_ID_MAX 128
 #define APF_SIGN_DOMAIN "cosmic-apf-1\n"
 #define APF_KEY_ID_SIZE 17 /* 16 hex digits and the terminator */
+#define APF_MAX_PERMISSIONS 32
+#define APF_PERMISSION_MAX 63
 
 /* Icon appearances, as iOS 26 exports them; only "default" is required. */
 #define APF_ICON_STYLES 4
@@ -36,6 +38,8 @@ struct apf_manifest {
 	char entry_path[APF_PATH_MAX];
 	char icons[APF_ICON_STYLES][APF_PATH_MAX]; /* by apf_icon_styles; empty if absent */
 	char color[8];
+	char permissions[APF_MAX_PERMISSIONS][APF_PERMISSION_MAX + 1];
+	int permission_count;
 };
 
 struct apf_file {
@@ -100,6 +104,8 @@ struct cosmic_state {
 	bool platform;
 	char signers[APF_MAX_SIGNATURES][APF_KEY_ID_SIZE];
 	int signer_count;
+	char permissions[APF_MAX_PERMISSIONS][APF_PERMISSION_MAX + 1];
+	int permission_count;
 };
 /* The install root, /data/cosmic unless $COSMIC_ROOT says otherwise. */
 const char *cosmic_root(void);

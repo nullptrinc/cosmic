@@ -127,9 +127,22 @@ bool manifest_parse(const char *text, size_t length, struct apf_manifest *manife
 			FAIL("manifest permissions must be an array of strings");
 		}
 		for (size_t i = 0; i < json_object_array_length(permissions); i++) {
-			if (!json_object_is_type(json_object_array_get_idx(permissions, i), json_type_string)) {
+			struct json_object *item = json_object_array_get_idx(permissions, i);
+			if (!json_object_is_type(item, json_type_string)) {
 				FAIL("manifest permissions must be an array of strings");
 			}
+			const char *permission = json_object_get_string(item);
+			if (!permission[0] || strlen(permission) > APF_PERMISSION_MAX ||
+					manifest->permission_count >= APF_MAX_PERMISSIONS) {
+				FAIL("manifest has an invalid or excessive permission");
+			}
+			for (const char *c = permission; *c; c++) {
+				if (!(isalnum((unsigned char)*c) || *c == '.' || *c == '-')) {
+					FAIL("manifest permission contains an invalid character");
+				}
+			}
+			snprintf(manifest->permissions[manifest->permission_count++],
+				APF_PERMISSION_MAX + 1, "%s", permission);
 		}
 	}
 	return true;
